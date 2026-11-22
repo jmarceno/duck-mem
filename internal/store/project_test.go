@@ -67,6 +67,11 @@ func TestProjectResolution(t *testing.T) {
 	if !slices.Equal(res.Filter.Values, []string{"/home/u/Projects/organizer"}) {
 		t.Fatalf("basename match pulled in siblings: %+v", res)
 	}
+	if !slices.ContainsFunc(res.Candidates, func(c ProjectCandidate) bool {
+		return c.Project == "/home/u/Projects/organizer-tiptap"
+	}) {
+		t.Fatalf("close sibling missing from hit tips: %+v", res.Candidates)
+	}
 
 	// The same remote resolves a directory named celeste when asked by the
 	// remote's name, which is the celeste/celestial case.
@@ -89,6 +94,11 @@ func TestProjectResolution(t *testing.T) {
 	}
 	if hits[0].Project == hits[1].Project {
 		t.Fatalf("both hits came from one checkout: %+v", hits)
+	}
+	for _, c := range res.Candidates {
+		if c.Project == "/home/u/Projects/celeste" || c.Project == "/home/u/work/celeste-clone" {
+			t.Fatalf("identity group member offered as a similar name: %+v", res.Candidates)
+		}
 	}
 	if none, err := db.SearchFiltered(context.Background(), "needle", ProjectFilter{NoMatch: true}, "", 10); err != nil || len(none) != 0 {
 		t.Fatalf("NoMatch filter returned %d hits, err=%v", len(none), err)

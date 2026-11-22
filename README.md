@@ -220,7 +220,11 @@ alias so later queries under the old name keep resolving.
 
 When a project cannot be resolved, the output says so instead of searching
 everything and offers up to three similar stored names with their session
-count, sources and date range:
+count, sources and date range. A lookup that does resolve prints the same
+line before its results for other stored names that are close but were not
+selected — a parallel directory such as `organizer-tiptap` when you asked
+for `organizer`. Those names are leads only; they are not added to the
+filter:
 
 ```console
 $ duck-mem query --project celestial flaky test
@@ -237,9 +241,13 @@ $ duck-mem query --project generic ledger
 --project "generic" matches 2 projects: /home/you/Projects/generic (79 sessions), /home/you/Projects/Generic (60 sessions)
 ```
 
-Git identity is captured lazily while changed sessions are re-parsed; there is
-no backfill migration in the code. A previous data repair was done by hand
-once, before this existed, and the alias map keeps it from reverting.
+Git identity is captured when a changed session is re-parsed, and once each
+ingest cycle for stored project directories that still exist and have no
+identity yet. A clone is therefore linked by its remote even when none of
+its files changed. A query does not write identities; the next ingest cycle
+does. There is no migration that rewrites old session rows. A previous data
+repair was done by hand once, before this existed, and the alias map keeps
+it from reverting.
 `duck-mem projects` shows everything the store knows:
 
 ```console

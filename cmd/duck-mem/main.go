@@ -589,6 +589,9 @@ func runCycle(db *store.DB, roots []string, identities *identityRecorder) (files
 			nMsg += len(msgs)
 		}()
 	}
+	if err := identities.sweepMissing(); err != nil {
+		logSyncFailure("all", "Database error", fmt.Errorf("capture project identity: %w", err))
+	}
 	return files, nSess, nMsg, nSkip, nBlocked
 }
 
@@ -924,8 +927,14 @@ func printProjectMiss(res store.ProjectResolution) {
 		fmt.Println("`duck-mem projects` lists the stored names; if it was renamed, `duck-mem rename <old> <new>` records it.")
 		return
 	}
-	parts := make([]string, len(res.Candidates))
-	for i, c := range res.Candidates {
+	printSimilarNames(res.Candidates)
+}
+
+// printSimilarNames prints unverified name leads. They are not part of the
+// filter, whether the lookup missed entirely or already selected a project.
+func printSimilarNames(candidates []store.ProjectCandidate) {
+	parts := make([]string, len(candidates))
+	for i, c := range candidates {
 		parts[i] = fmt.Sprintf("%s (%d sessions, %s, %s)",
 			c.Project, c.Sessions, strings.Join(c.Sources, "+"), dateRange(c.First, c.Last))
 	}
@@ -933,8 +942,9 @@ func printProjectMiss(res store.ProjectResolution) {
 	fmt.Println("Similar name only, not verified — may be a different project, or an older name for the same one.")
 }
 
-// printProjectNotes prints the one-line advisory when a filter matched more
-// than one stored project, so a blend is never silent.
+// printProjectNotes prints the advisory before a search runs: an ambiguity
+// or identity collapse when a filter names several projects, then any
+// similar names that were not selected.
 func printProjectNotes(res store.ProjectResolution) {
 	switch {
 	case res.Ambiguous:
@@ -942,6 +952,9 @@ func printProjectNotes(res store.ProjectResolution) {
 	case res.Reason == store.ProjectReasonIdentity && len(res.Matched) > 1:
 		fmt.Printf("--project %q resolved through git identity to %d stored names: %s\n",
 			res.Request, len(res.Matched), projectCounts(res.Matched, 3))
+	}
+	if len(res.Candidates) > 0 {
+		printSimilarNames(res.Candidates)
 	}
 }
 

@@ -176,7 +176,9 @@ func (db *DB) ProjectStats(ctx context.Context) ([]ProjectStat, error) {
 }
 
 // SaveProjectIdentity records (or refreshes) the git identity of a project.
-// Ingest calls it best-effort for changed sessions only; no bulk backfill.
+// Ingest calls it for a changed session and, once per cycle, for stored
+// project directories that have no identity yet. A missing checkout is left
+// alone; session project values are not rewritten.
 func (db *DB) SaveProjectIdentity(name string, id project.GitIdentity) error {
 	if name == "" || (id.RepoRoot == "" && id.Remote == "" && id.CommonDir == "") {
 		return nil
@@ -227,6 +229,7 @@ func (db *DB) ResolveProjectFilter(ctx context.Context, request string) (Project
 		res.Reason = reason
 		res.Matched = matched
 		res.Filter = ProjectFilter{Values: projectValues(matched)}
+		res.Candidates = candidatesExcept(cleanRequest, stats, matched, 3)
 	}
 
 	matched := exact(request)
@@ -467,6 +470,23 @@ func sortStats(stats []ProjectStat) {
 		}
 		return stats[i].Project < stats[j].Project
 	})
+}
+
+// candidatesExcept ranks stored projects by name similarity to request,
+// leaving out names already selected. A shared git identity is already in
+// matched, so a clone that resolved is not offered again as a tip.
+func candidatesExcept(request string, stats, matched []ProjectStat, limit int) []ProjectCandidate {
+	exclude := map[string]bool{}
+	for _, m := range matched {
+		exclude[project.Fold(project.Clean(m.Project))] = true
+	}
+	pool := make([]ProjectStat, 0, len(stats))
+	for _, st := range stats {
+		if !exclude[project.Fold(project.Clean(st.Project))] {
+			pool = append(pool, st)
+		}
+	}
+	return projectCandidates(request, pool, limit)
 }
 
 func projectCandidates(request string, stats []ProjectStat, limit int) []ProjectCandidate {

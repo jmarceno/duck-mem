@@ -121,12 +121,17 @@ Host context (system prompts, AGENTS.md, IDE state) is collapsed to one
 - `--project` narrows to one project. Use the repo directory name, the full
   path, an old name it was renamed from, or its git remote name: case, a
   trailing slash and renames resolve, and worktrees/clones of one remote are
-  one project. If nothing matches, up to three similar stored names are
-  printed with session counts and dates — they are leads, worded "similar
-  name only, not verified", so do not treat one as the same project. If one
-  filter names several projects, the output says so instead of silently
-  blending them. `duck-mem projects` lists stored names, counts, aliases and
-  git identity. `--project`/`--source` only narrow; they never merge data.
+  one project once that remote has been captured (each ingest cycle probes
+  checkouts that still exist, not only files that changed). If nothing
+  matches, up to three similar stored names are printed with session counts
+  and dates — they are leads, worded "similar name only, not verified", so
+  do not treat one as the same project. A lookup that does match can print
+  that same line before the sessions, for other stored names that are close
+  but were not selected; those are leads too, and they are not in the
+  filter. If one filter names several projects, the output says so instead
+  of silently blending them. `duck-mem projects` lists stored names, counts,
+  aliases and git identity. `--project`/`--source` only narrow; they never
+  merge data.
 - `--limit N` changes the number of sessions (default 5). `--hits N` changes the number of messages per session (default 3).
 - `--source codex|claude|cursor|muse|opencode|dsh|zcode|antigravity` limits results to one tool.
 

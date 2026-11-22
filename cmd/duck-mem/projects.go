@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -10,9 +12,9 @@ import (
 	"github.com/jmarceno/duck-mem/internal/store"
 )
 
-// identityRecorder captures the git identity of changed sessions during an
-// ingest cycle. Probing is best-effort and cached per directory, so a cycle
-// that touches many sessions in one repository runs git once.
+// identityRecorder captures the git identity of project directories during
+// an ingest cycle. Probing is best-effort and cached per directory, so a
+// cycle that touches many sessions in one repository runs git once.
 type identityRecorder struct {
 	db   *store.DB
 	seen map[string]bool
@@ -37,6 +39,31 @@ func (r *identityRecorder) record(rawProject, canonical string) error {
 		return nil
 	}
 	return r.db.SaveProjectIdentity(canonical, id)
+}
+
+// sweepMissing probes stored project directories that still exist and have
+// no captured git identity. Changed sessions are recorded during the file
+// walk; this covers a clone ingested before capture existed, or not touched
+// since. Bare names, missing directories, non-repositories and failed git
+// calls are skipped, and session project values are not rewritten.
+func (r *identityRecorder) sweepMissing() error {
+	stats, err := r.db.ProjectStats(context.Background())
+	if err != nil {
+		return err
+	}
+	for _, st := range stats {
+		if st.RepoRoot != "" || st.RemoteURL != "" || st.CommonDir != "" {
+			continue
+		}
+		dir := project.Clean(st.Project)
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		if err := r.record(dir, st.Project); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func projectsCmd(args []string) {
