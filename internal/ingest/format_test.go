@@ -21,6 +21,8 @@ func TestMalformedAndIncompleteSessionRecords(t *testing.T) {
 		{"broken", true},
 		{"{\"new_envelope\":true}\n", true},
 		{"{\"type\":", false},
+		// NUL block left by a power loss, alone on its line or before a record.
+		{"\x00\x00\n\x00\x00{\"type\":\"event_msg\",\"payload\":{}}\n", false},
 		{"{\"type\":\"event_msg\",\"payload\":{\"type\":\"tool_output\"}}\n", false},
 	} {
 		if err := os.WriteFile(path, []byte(tc.data), 0o600); err != nil {

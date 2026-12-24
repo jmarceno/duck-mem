@@ -297,7 +297,10 @@ func readLinesFrom(path string, offset int64, fn func(map[string]any)) error {
 	r := bufio.NewReader(f)
 	for {
 		data, readErr := r.ReadBytes('\n')
-		line := bytes.TrimSpace(data)
+		// A power loss or crash can leave a block of NUL bytes where the
+		// writer's last append never reached the disk. The lost bytes hold no
+		// record, so they are blank space, not a reason to drop the session.
+		line := bytes.Trim(data, "\x00 \t\r\n")
 		if len(line) == 0 {
 			if readErr == io.EOF {
 				return nil
@@ -305,6 +308,7 @@ func readLinesFrom(path string, offset int64, fn func(map[string]any)) error {
 			if readErr != nil {
 				return readErr
 			}
+			offset += int64(len(data))
 			continue
 		}
 		var o map[string]any
