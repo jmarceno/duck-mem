@@ -223,6 +223,15 @@ func uninstallUser(args []string) error {
 	default:
 		return fmt.Errorf("usage: duck-mem --uninstall [--keep-data|--purge-data]")
 	}
+	// Read before anything is removed: the config names a relocated database,
+	// and an unreadable one must not end in a false "deleted".
+	var recorded config
+	if purge {
+		var err error
+		if recorded, err = readConfig(); err != nil {
+			return fmt.Errorf("cannot tell where the database is, nothing was uninstalled: %w", err)
+		}
+	}
 	for _, name := range []string{serviceName, trayName} {
 		path := filepath.Join(unitDir(), name)
 		data, err := os.ReadFile(path)
@@ -256,22 +265,33 @@ func uninstallUser(args []string) error {
 		return err
 	}
 	if purge {
-		for _, dir := range []string{dataDir(), configDir(), stateDir()} {
-			if err := os.RemoveAll(dir); err != nil {
-				return err
-			}
-		}
-		if custom := configuredDB(); custom != "" {
-			if err := os.Remove(custom); err != nil && !os.IsNotExist(err) {
-				return err
-			}
-			for _, suffix := range []string{".wal", ".sock", ".owner"} {
-				_ = os.Remove(custom + suffix)
-			}
+		if err := purgeData(recorded.Database); err != nil {
+			return err
 		}
 		fmt.Println("Uninstalled duck-mem and deleted its database, config, and sync status.")
 	} else {
 		fmt.Println("Uninstalled duck-mem; kept its database, config, and sync status.")
+	}
+	return nil
+}
+
+// purgeData deletes the database, config and sync status. relocated is the
+// database recorded outside the data directory, or "".
+func purgeData(relocated string) error {
+	if relocated != "" {
+		for _, suffix := range []string{"", ".wal"} {
+			if err := os.Remove(relocated + suffix); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		for _, suffix := range []string{".sock", ".owner"} {
+			_ = os.Remove(relocated + suffix)
+		}
+	}
+	for _, dir := range []string{dataDir(), configDir(), stateDir()} {
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
 	}
 	return nil
 }
