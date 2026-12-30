@@ -85,20 +85,50 @@ func Classify(path string) Kind {
 	return KindUnknown
 }
 
+// Harness is one supported agent: the source name its sessions are stored
+// under, the name shown to people, and its stores relative to the home
+// directory.
+type Harness struct {
+	Name  string
+	Label string
+	roots []string
+}
+
+// Harnesses lists every supported agent, in the order they are scanned.
+var Harnesses = []Harness{
+	{"codex", "Codex", []string{".codex/sessions", ".codex/archived_sessions"}},
+	{"claude", "Claude", []string{".claude/projects"}},
+	{"muse", "Muse", []string{".local/share/muse/sessions"}},
+	{"cursor", "Cursor", []string{".cursor/projects", ".cursor/plans"}},
+	{"opencode", "OpenCode", []string{".local/share/opencode/opencode.db"}},
+	{"zcode", "ZCode", []string{".zcode/cli/db/db.sqlite"}},
+	{"dsh", "DeepSeek Harness", []string{".dsh/sessions"}},
+	{"antigravity", "Antigravity", []string{".gemini/antigravity/brain"}},
+}
+
 // DefaultRoots lists the session stores scanned when the user passes none.
 func DefaultRoots(home string) []string {
-	return []string{
-		filepath.Join(home, ".codex", "sessions"),
-		filepath.Join(home, ".codex", "archived_sessions"),
-		filepath.Join(home, ".claude", "projects"),
-		filepath.Join(home, ".local", "share", "muse", "sessions"),
-		filepath.Join(home, ".cursor", "projects"),
-		filepath.Join(home, ".cursor", "plans"),
-		filepath.Join(home, ".local", "share", "opencode", "opencode.db"),
-		filepath.Join(home, ".zcode", "cli", "db", "db.sqlite"),
-		filepath.Join(home, ".dsh", "sessions"),
-		filepath.Join(home, ".gemini", "antigravity", "brain"),
+	var out []string
+	for _, h := range Harnesses {
+		for _, root := range h.roots {
+			out = append(out, filepath.Join(home, root))
+		}
 	}
+	return out
+}
+
+// RootHarness names the harness whose default store root is, or "" for a
+// root that is not one harness's own store.
+func RootHarness(root string) string {
+	root = filepath.Clean(root)
+	for _, h := range Harnesses {
+		for _, store := range h.roots {
+			if strings.HasSuffix(root, "/"+store) {
+				return h.Name
+			}
+		}
+	}
+	return ""
 }
 
 // Discover returns every ingestible file under roots.

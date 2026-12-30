@@ -25,6 +25,7 @@
 <p align="center">
   <a href="#what-it-does">What it does</a> ·
   <a href="#keeping-sessions-private">Keeping sessions private</a> ·
+  <a href="#choosing-which-harnesses-are-collected">Choosing harnesses</a> ·
   <a href="#install">Install</a> ·
   <a href="#usage">Usage</a> ·
   <a href="#how-search-works">How search works</a> ·
@@ -84,6 +85,29 @@ case-insensitively and ignoring surrounding punctuation, so `Private:`
 blocks and `privateer the ship` does not. Marked files are checkpointed
 and never re-parsed.
 
+## Choosing which harnesses are collected
+
+Every supported harness is collected by default. To leave some out, untick
+them under **Filter harnesses…** in the tray menu, or use the command line:
+
+```bash
+duck-mem filter                              # show the current selection
+duck-mem filter --exclude cursor,zcode       # stop collecting these
+duck-mem filter --include cursor             # collect it again
+duck-mem --install --exclude cursor,zcode    # leave them out from the first sync
+```
+
+The names are `codex`, `claude`, `muse`, `cursor`, `opencode`, `zcode`, `dsh`
+and `antigravity`; `all` stands for every one. The choice is stored in
+`~/.config/duck-mem/config.json` and applies from the next sync, with no
+restart.
+
+Excluding a harness never deletes anything: its stored history stays
+searchable. Including it again also imports the sessions written while it was
+excluded, if its logs still exist. The one time an excluded harness's log is
+still read is to restore a [suppressed copy](#what-gets-indexed) of a session
+already in memory, when the session standing in for it is rewritten.
+
 ## Install
 
 Requires Linux with Go 1.24+ and `systemd --user` (any GNOME, KDE, COSMIC or
@@ -136,6 +160,8 @@ duck-mem relocate [--db PATH] <new-path>
 duck-mem projects [--db PATH]
                                         list stored projects, session counts, aliases
                                         and captured git identity
+duck-mem filter [--exclude LIST] [--include LIST]
+                                        choose which harnesses are collected
 ```
 
 Flags may come before or after the text. The database defaults to
@@ -463,7 +489,11 @@ an indexed `TEXT` on both tables; reads resolve a name to exact stored values
 the project logo. The menu shows the indexer's state, the last completed
 sync, and how many sessions are registered, and can start or stop the indexer,
 sync immediately instead of waiting for the next cycle, force a full
-re-index, rename a project, or repack the database to reclaim space. A dot
+re-index, rename a project, repack the database to reclaim space, or
+[choose which harnesses are collected](#choosing-which-harnesses-are-collected).
+The harness checkboxes are a standard DBusMenu submenu drawn by the desktop
+itself; many desktops close the menu after each tick, so reopen it to change
+another. A dot
 appears over the icon while an action is running or when the indexer is down.
 
 Sync history is retained as monthly JSONL files in

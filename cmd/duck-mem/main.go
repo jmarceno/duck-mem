@@ -80,7 +80,7 @@ func main() {
 	}
 	switch os.Args[1] {
 	case "--install":
-		if err := installUser(); err != nil {
+		if err := installUser(os.Args[2:]); err != nil {
 			fatal(err)
 		}
 	case "--uninstall":
@@ -111,6 +111,8 @@ func main() {
 		renameCmd(os.Args[2:])
 	case "projects":
 		projectsCmd(os.Args[2:])
+	case "filter":
+		filterCmd(os.Args[2:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", os.Args[1])
 		usage()
@@ -120,7 +122,8 @@ func main() {
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `usage:
-  duck-mem --install                    install CLI, daemon, and tray for this user
+  duck-mem --install [--exclude LIST]   install CLI, daemon, and tray for this user;
+                                         --exclude leaves harnesses out from the first sync
   duck-mem --uninstall [--keep-data|--purge-data]
   duck-mem ingest [--db PATH] [ROOT...]   ingest session logs (default roots when omitted)
   duck-mem query [--db PATH] [--project P] [--source S] [--limit N] [--hits N] <text...>
@@ -143,6 +146,10 @@ func usage() {
                                          data and refresh the indexes; the new name must be unused
   duck-mem projects [--db PATH]          list stored projects, their session counts, aliases
                                          and captured git identity
+  duck-mem filter [--exclude LIST] [--include LIST]
+                                         choose which harnesses are collected (all by default);
+                                         LIST is comma-separated names or "all", stored history
+                                         is kept, and without flags it prints the selection
 `)
 }
 
@@ -283,11 +290,15 @@ func daemonCmd(args []string) {
 }
 
 func performCycle(db *store.DB, dbPath string, roots []string) (owner.IngestResult, error) {
+	excluded, err := excludedHarnesses()
+	if err != nil {
+		return owner.IngestResult{}, err
+	}
 	added, err := db.PrepareSessionCopies()
 	if err != nil {
 		return owner.IngestResult{}, err
 	}
-	files, nSess, nMsg, nSkip, nBlocked := runCycle(db, roots, newIdentityRecorder(db))
+	files, nSess, nMsg, nSkip, nBlocked := runCycle(db, roots, excluded, newIdentityRecorder(db))
 	if err := rotateSyncLogs(); err != nil {
 		logSyncFailure("all", "Other", fmt.Errorf("log rotation: %w", err))
 	}
@@ -354,8 +365,9 @@ func performIndex(db *store.DB, minDF int, full bool) (owner.IndexResult, error)
 
 // runCycle skips unchanged files and reads only the appended bytes of
 // append-only JSONL files. Rewrites take the full reconciliation path.
+// Files of excluded harnesses are not read, whichever root they came from.
 // nBlocked counts sessions kept out of memory by privacy tags.
-func runCycle(db *store.DB, roots []string, identities *identityRecorder) (files, nSess, nMsg, nSkip, nBlocked int) {
+func runCycle(db *store.DB, roots, excluded []string, identities *identityRecorder) (files, nSess, nMsg, nSkip, nBlocked int) {
 	// The one-time OS-timestamp backfill for sessions whose sources carry
 	// no dates of their own; a no-op once its meta marker is recorded.
 	if err := db.BackfillSessionMeta(ingest.FileTimes); err != nil {
@@ -376,10 +388,16 @@ func runCycle(db *store.DB, roots []string, identities *identityRecorder) (files
 			}
 		}
 	}()
+	roots = slices.DeleteFunc(slices.Clone(roots), func(root string) bool {
+		return slices.Contains(excluded, ingest.RootHarness(root))
+	})
 	for _, f := range ingest.DiscoverWithErrors(roots, func(path string, err error) {
 		logSyncFailure("all", "Other", fmt.Errorf("discover %s: %w", path, err))
 		nSkip++
 	}) {
+		if slices.Contains(excluded, harnessName(ingest.Classify(f))) {
+			continue
+		}
 		files++
 		func() {
 			entry := syncLogEntry{Harness: harnessName(ingest.Classify(f)), Result: "success"}

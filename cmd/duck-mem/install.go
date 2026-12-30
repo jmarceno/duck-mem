@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -89,7 +90,17 @@ func writeManagedUnit(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o644)
 }
 
-func installUser() error {
+func installUser(args []string) error {
+	fs := flag.NewFlagSet("--install", flag.ExitOnError)
+	excludeList := fs.String("exclude", "", "harnesses to leave out (comma-separated)")
+	_ = fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("usage: duck-mem --install [--exclude LIST]")
+	}
+	exclude, err := parseHarnesses(*excludeList)
+	if err != nil {
+		return err
+	}
 	if runtime.GOOS != "linux" {
 		return fmt.Errorf("user services and SNI tray require Linux")
 	}
@@ -114,6 +125,13 @@ func installUser() error {
 		if old, err := os.ReadFile(path); err == nil && !strings.HasPrefix(string(old), unitMarker) {
 			return fmt.Errorf("refusing to replace unmanaged unit %s", path)
 		} else if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	// Recorded before the daemon starts: its first sync imports everything
+	// that is not excluded.
+	if len(exclude) > 0 {
+		if err := filterHarnesses(exclude, nil); err != nil {
 			return err
 		}
 	}

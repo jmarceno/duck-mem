@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -16,6 +17,8 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
 	"github.com/godbus/dbus/v5/prop"
+
+	"github.com/jmarceno/duck-mem/internal/ingest"
 )
 
 const (
@@ -49,6 +52,11 @@ type menuProperties struct {
 	Properties map[string]dbus.Variant
 }
 
+type menuRemovedProperties struct {
+	ID    int32
+	Names []string
+}
+
 type menuEvent struct {
 	ID        int32
 	EventID   string
@@ -72,6 +80,9 @@ type traySnapshot struct {
 	last     syncStatus
 	lastSeen bool
 	revision uint32
+	// excluded is unusable while filterErr is set.
+	excluded  []string
+	filterErr bool
 }
 
 func runTray() error {
@@ -183,10 +194,13 @@ func (a *trayApp) refresh() bool {
 	last, err := readSyncStatus()
 	seen := err == nil && !last.CompletedAt.IsZero()
 	failure := unreadSyncFailure()
+	excluded, filterErr := excludedHarnesses()
 	a.mu.Lock()
-	changed := a.state.failure != failure || a.state.running != running || a.state.lastSeen != seen || a.state.last != last
+	changed := !slices.Equal(a.state.excluded, excluded) || a.state.filterErr != (filterErr != nil) ||
+		a.state.failure != failure || a.state.running != running || a.state.lastSeen != seen || a.state.last != last
 	a.state.running, a.state.last, a.state.lastSeen = running, last, seen
 	a.state.failure = failure
+	a.state.excluded, a.state.filterErr = excluded, filterErr != nil
 	if changed {
 		a.state.revision++
 	}
@@ -205,6 +219,22 @@ func (a *trayApp) publish(s traySnapshot) {
 	_ = a.conn.Emit(sniPath, sniInterface+".NewIcon")
 	_ = a.conn.Emit(sniPath, sniInterface+".NewToolTip")
 	_ = a.conn.Emit(sniPath, sniInterface+".NewOverlayIcon")
+	// Hosts differ in what they reload on LayoutUpdated: some refresh only the
+	// top level, some only the structure. Sending the values as well keeps
+	// labels and checkboxes current in all of them.
+	var updated []menuProperties
+	for _, item := range flattenMenu(a.menuItems(s)) {
+		props := make(map[string]dbus.Variant)
+		for _, name := range []string{"label", "enabled", "toggle-state"} {
+			if v, ok := item.Properties[name]; ok {
+				props[name] = v
+			}
+		}
+		if len(props) > 0 {
+			updated = append(updated, menuProperties{item.ID, props})
+		}
+	}
+	_ = a.conn.Emit(menuPath, menuInterface+".ItemsPropertiesUpdated", updated, []menuRemovedProperties{})
 	_ = a.conn.Emit(menuPath, menuInterface+".LayoutUpdated", s.revision, int32(0))
 }
 
@@ -279,6 +309,56 @@ func menuItem(id int32, label string, enabled bool) menuLayout {
 	}, Children: []dbus.Variant{}}
 }
 
+// harnessItemBase is the menu ID of the first harness checkbox; the others
+// follow in ingest.Harnesses order.
+const harnessItemBase = 100
+
+// filterMenu is a submenu with one checkbox per harness, drawn by the desktop
+// like the rest of the menu, so it needs no dialog program or GUI toolkit.
+func filterMenu(s traySnapshot) menuLayout {
+	if s.filterErr {
+		return menuItem(13, "Filter harnesses: config unreadable", false)
+	}
+	menu := menuItem(13, "Filter harnesses…", true)
+	menu.Properties["children-display"] = dbus.MakeVariant("submenu")
+	for i, h := range ingest.Harnesses {
+		state := int32(1)
+		if slices.Contains(s.excluded, h.Name) {
+			state = 0
+		}
+		item := menuItem(harnessItemBase+int32(i), h.Label, true)
+		item.Properties["toggle-type"] = dbus.MakeVariant("checkmark")
+		item.Properties["toggle-state"] = dbus.MakeVariant(state)
+		menu.Children = append(menu.Children, dbus.MakeVariant(item))
+	}
+	return menu
+}
+
+// flattenMenu lists the items and everything below them.
+func flattenMenu(items []menuLayout) []menuLayout {
+	var out []menuLayout
+	for _, item := range items {
+		out = append(out, item)
+		for _, child := range item.Children {
+			out = append(out, flattenMenu([]menuLayout{child.Value().(menuLayout)})...)
+		}
+	}
+	return out
+}
+
+// trimLayout applies GetLayout's depth (-1 is unlimited) and property names.
+func trimLayout(item menuLayout, depth int32, names []string) menuLayout {
+	item.Properties = selectProperties(item.Properties, names)
+	children := []dbus.Variant{}
+	if depth != 0 {
+		for _, child := range item.Children {
+			children = append(children, dbus.MakeVariant(trimLayout(child.Value().(menuLayout), depth-1, names)))
+		}
+	}
+	item.Children = children
+	return item
+}
+
 func (a *trayApp) menuItems(s traySnapshot) []menuLayout {
 	status := "Indexer: stopped"
 	if s.running {
@@ -298,6 +378,7 @@ func (a *trayApp) menuItems(s traySnapshot) []menuLayout {
 		menuItem(6, "Full re-index", !s.busy),
 		menuItem(11, "Rename project", !s.busy),
 		menuItem(12, "Repack database", !s.busy),
+		filterMenu(s),
 		menuItem(7, "View logs", true),
 		menuItem(8, "Open database folder", true),
 	}
@@ -321,27 +402,23 @@ func (a *trayApp) GetLayout(parentID, depth int32, names []string) (uint32, menu
 	s := a.snapshot()
 	items := a.menuItems(s)
 	if parentID != 0 {
-		for _, item := range items {
+		for _, item := range flattenMenu(items) {
 			if item.ID == parentID {
-				item.Properties = selectProperties(item.Properties, names)
-				return s.revision, item, nil
+				return s.revision, trimLayout(item, depth, names), nil
 			}
 		}
 		return 0, menuLayout{}, dbus.NewError("org.freedesktop.DBus.Error.InvalidArgs", []any{"unknown menu item"})
 	}
 	root := menuLayout{ID: 0, Properties: map[string]dbus.Variant{}, Children: []dbus.Variant{}}
-	if depth != 0 {
-		for _, item := range items {
-			item.Properties = selectProperties(item.Properties, names)
-			root.Children = append(root.Children, dbus.MakeVariant(item))
-		}
+	for _, item := range items {
+		root.Children = append(root.Children, dbus.MakeVariant(item))
 	}
-	return s.revision, root, nil
+	return s.revision, trimLayout(root, depth, names), nil
 }
 
 func (a *trayApp) GetGroupProperties(ids []int32, names []string) ([]menuProperties, *dbus.Error) {
 	a.refresh()
-	items := a.menuItems(a.snapshot())
+	items := flattenMenu(a.menuItems(a.snapshot()))
 	requested := make(map[int32]bool)
 	for _, id := range ids {
 		requested[id] = true
@@ -357,7 +434,7 @@ func (a *trayApp) GetGroupProperties(ids []int32, names []string) ([]menuPropert
 
 func (a *trayApp) GetProperty(id int32, name string) (dbus.Variant, *dbus.Error) {
 	a.refresh()
-	for _, item := range a.menuItems(a.snapshot()) {
+	for _, item := range flattenMenu(a.menuItems(a.snapshot())) {
 		if item.ID == id {
 			if v, ok := item.Properties[name]; ok {
 				return v, nil
@@ -373,6 +450,14 @@ func (a *trayApp) Event(id int32, eventID string, data dbus.Variant, timestamp u
 	}
 	a.refresh()
 	s := a.snapshot()
+	if i := int(id) - harnessItemBase; i >= 0 && i < len(ingest.Harnesses) {
+		if err := toggleHarness(ingest.Harnesses[i].Name); err != nil {
+			log.Printf("filter harnesses: %v", err)
+			return dbus.MakeFailedError(err)
+		}
+		a.refresh()
+		return nil
+	}
 	switch id {
 	case 7:
 		marker, _ := os.ReadFile(failurePath())
@@ -611,6 +696,7 @@ func exportTrayIntrospection(conn *dbus.Conn) error {
   <method name="EventGroup"><arg type="a(isvu)" direction="in"/><arg type="ai" direction="out"/></method>
   <method name="AboutToShow"><arg type="i" direction="in"/><arg type="b" direction="out"/></method>
   <method name="AboutToShowGroup"><arg type="ai" direction="in"/><arg type="ai" direction="out"/><arg type="ai" direction="out"/></method>
+  <signal name="ItemsPropertiesUpdated"><arg type="a(ia{sv})"/><arg type="a(ias)"/></signal>
   <signal name="LayoutUpdated"><arg type="u"/><arg type="i"/></signal>
   <property name="Version" type="u" access="read"/><property name="TextDirection" type="s" access="read"/>
   <property name="Status" type="s" access="read"/><property name="IconThemePath" type="as" access="read"/>
